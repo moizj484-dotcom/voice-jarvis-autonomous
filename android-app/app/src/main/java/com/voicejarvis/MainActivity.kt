@@ -62,8 +62,18 @@ private fun Wizard() {
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { tick++ }
     var apiKey by remember { mutableStateOf("") }
     var token by remember { mutableStateOf(Secure.pairToken(ctx)) }
+    var pcHost by remember { mutableStateOf(Secure.pcHost(ctx)) }
     var lang by remember { mutableStateOf(Secure.sttLang(ctx)) }
     val hasKey = remember(tick) { Secure.apiKey(ctx).isNotBlank() }
+    val running = remember(tick) { VoiceService.isRunning }
+    val syncStatus = remember(tick) { VoiceService.syncStatus }
+
+    LaunchedEffect(running) {
+        while (running) {
+            kotlinx.coroutines.delay(1500)
+            tick++
+        }
+    }
 
     val steps = buildList {
         add(Step("1. Microphone, contacts, calls, SMS", "Jarvis needs these to hear you, find contacts, and place calls or texts after you say yes.",
@@ -116,6 +126,8 @@ private fun Wizard() {
                     visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(token, { token = it.trim().uppercase() }, label = { Text("PC pairing code (optional, from the Windows app)") },
                     singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(pcHost, { pcHost = it.trim() }, label = { Text("PC IP address (optional, e.g. 192.168.1.10)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth())
                 Text("Speech language")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(lang == "ur-PK", { lang = "ur-PK" }, label = { Text("اردو / Roman Urdu") })
@@ -124,12 +136,26 @@ private fun Wizard() {
             }
         }
         val ready = current == -1 && (hasKey || apiKey.isNotBlank())
+        if (running) {
+            Text("Service: Running · PC Sync: $syncStatus", style = MaterialTheme.typography.bodySmall)
+        }
         Button(enabled = ready, modifier = Modifier.fillMaxWidth(), onClick = {
             if (apiKey.isNotBlank()) Secure.put(ctx, "gemini_key", apiKey.trim())
-            Secure.put(ctx, "pair_token", token); Secure.put(ctx, "stt_lang", lang)
-            ContextCompat.startForegroundService(ctx, Intent(ctx, VoiceService::class.java))
+            Secure.put(ctx, "pair_token", token)
+            Secure.put(ctx, "pc_host", pcHost)
+            Secure.put(ctx, "stt_lang", lang)
+            val svc = Intent(ctx, VoiceService::class.java).apply {
+                if (VoiceService.isRunning) action = VoiceService.ACTION_RELOAD
+            }
+            ContextCompat.startForegroundService(ctx, svc)
             tick++
-        }) { Text("Save and start Jarvis") }
+        }) { Text(if (running) "Save & reload Jarvis" else "Save and start Jarvis") }
+        if (running) {
+            OutlinedButton(modifier = Modifier.fillMaxWidth(), onClick = {
+                ctx.startService(Intent(ctx, VoiceService::class.java).setAction(VoiceService.ACTION_STOP))
+                tick++
+            }) { Text("Stop Jarvis") }
+        }
         if (!ready) Text("Finish every step and add your key to enable the button.", style = MaterialTheme.typography.bodySmall)
     }
 }

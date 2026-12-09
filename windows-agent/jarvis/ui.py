@@ -4,7 +4,7 @@ from PySide6.QtGui import QPainter, QColor, QRadialGradient, QAction
 from PySide6.QtWidgets import (QWidget, QApplication, QDialog, QVBoxLayout, QLabel, QLineEdit, QPushButton,
                                QComboBox, QSystemTrayIcon, QMenu, QFormLayout, QMessageBox)
 from PySide6.QtGui import QIcon, QPixmap
-from . import storage, builder
+from . import storage, builder, sync
 
 COLORS = {"Idle": "#3b82f6", "Listening": "#22c55e", "Thinking": "#a855f7", "Executing": "#f59e0b", "Speaking": "#06b6d4"}
 
@@ -13,6 +13,7 @@ class Orb(QWidget):
     clicked = Signal()
     state_changed = Signal(str)
     level_changed = Signal(float)
+    notify_requested = Signal(str, str)
 
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -92,7 +93,8 @@ class SettingsDialog(QDialog):
         form.addRow("Listening", self.wake)
         lay.addLayout(form)
         lay.addWidget(QLabel(f"<b>Phone pairing code:</b> <span style='font-size:18px'>{storage.pairing_token()}</span> "
-                             "(enter it in the Android app on the same Wi-Fi)"))
+                             f"<br><b>PC IP address:</b> <code>{sync.local_ip()}</code> "
+                             "(enter the pairing code — and IP if auto-discovery fails — in the Android app on the same Wi-Fi)"))
         login = QPushButton("One-click CLI login for deploy provider")
         login.clicked.connect(lambda: builder.login_helper(self.provider.currentText()))
         lay.addWidget(login)
@@ -114,6 +116,7 @@ class SettingsDialog(QDialog):
 def make_tray(app, orb, open_settings, quit_cb):
     pm = QPixmap(32, 32); pm.fill(QColor("#3b82f6"))
     tray = QSystemTrayIcon(QIcon(pm), app)
+    orb.notify_requested.connect(lambda title, msg: tray.showMessage(title, msg, QSystemTrayIcon.Information, 4000))
     menu = QMenu()
     a = QAction("Settings"); a.triggered.connect(open_settings); menu.addAction(a)
     q = QAction("Quit"); q.triggered.connect(quit_cb); menu.addAction(q)

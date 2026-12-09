@@ -4,7 +4,8 @@ from jarvis import storage, llm, voice, tools, builder, ui
 from jarvis.sync import SyncServer
 
 WAKE = ("jarvis", "جارویس", "جاروس", "جارس", "service")
-DESTRUCTIVE = {"delete_file", "power", "forward_to_phone", "build_app"}
+FAILURE_PREFIXES = ("i could not", "no matching", "file not found", "phone is not connected",
+                    "unknown power", "invalid ", "brightness control is not supported")
 
 
 class Assistant:
@@ -16,6 +17,8 @@ class Assistant:
         self.running = True
 
     def state(self, s): self.orb.state_changed.emit(s)
+
+    def notify(self, msg): self.orb.notify_requested.emit("Voice Jarvis", msg)
 
     def say(self, text, lang="en"):
         self.state("Speaking")
@@ -56,13 +59,17 @@ class Assistant:
 
     def _build(self, idea, lang):
         def progress(msg):
-            self.state("Executing"); print("[builder]", msg)
+            self.state("Executing")
+            self.notify(msg)
         try:
             url = builder.build_and_deploy(idea, progress, tools.open_url)
+            self.notify(f"Live at {url}")
             self.say("Your app is live and open in the browser." if lang == "en" else "آپ کی ایپ لائیو ہو گئی ہے اور براؤزر میں کھل گئی ہے۔", lang)
         except Exception as e:
-            print("[builder] failed", e)
-            self.say("The build failed. Please check the log." if lang == "en" else "بلڈ ناکام ہو گیا۔", lang)
+            self.notify(str(e)[:200])
+            self.say(str(e) if "Node.js" in str(e) else ("The build failed. Please check the log." if lang == "en" else "بلڈ ناکام ہو گیا۔"), lang)
+        finally:
+            self.state("Idle")
 
     def handle_text(self, text, source="voice"):
         with self.lock:
@@ -71,15 +78,27 @@ class Assistant:
                 cmd = llm.route(text)
                 if cmd.intent == "stop":
                     self.say(cmd.reply, cmd.language); return
-                if (cmd.needs_confirmation or cmd.intent in ("delete_file",)) and not self.confirm(cmd.reply, cmd.language):
-                    self.say("Theek hai, cancel." if cmd.language == "en" else "ٹھیک ہے، منسوخ۔", cmd.language); return
+                must_confirm = (
+                    cmd.needs_confirmation
+                    or cmd.intent == "delete_file"
+                    or (cmd.intent == "power" and cmd.value.lower() in ("shutdown", "restart"))
+                )
+                if must_confirm:
+                    q = cmd.reply or ("Should I go ahead? Yes or no." if cmd.language == "en" else "کیا میں یہ کر دوں؟ ہاں یا نہیں۔")
+                    if not self.confirm(q, cmd.language):
+                        self.say("Okay, cancelled." if cmd.language == "en" else "ٹھیک ہے، منسوخ۔", cmd.language)
+                        return
                 self.state("Executing")
                 result = self.execute(cmd)
                 storage.add_history(text, cmd.intent, result)
-                if cmd.intent == "chat" or not cmd.needs_confirmation:
-                    self.say(cmd.reply, cmd.language)
-                else:
+                low_res = result.lower()
+                failed = bool(result) and (low_res.startswith(FAILURE_PREFIXES) or low_res.endswith("is not running"))
+                if failed:
                     self.say(result, "en")
+                elif cmd.intent == "chat" or not must_confirm:
+                    self.say(cmd.reply or result, cmd.language)
+                else:
+                    self.say(result or cmd.reply, "en")
             except RuntimeError as e:
                 self.say("Please add your Gemini key in settings." if "NO_API_KEY" in str(e) else "Something went wrong.")
             except Exception as e:
@@ -90,12 +109,18 @@ class Assistant:
     def loop(self):
         while self.running:
             try:
-                audio = voice.record_utterance(wait_timeout=3600, on_level=self.orb.level_changed.emit)
+                audio = voice.record_utterance(
+                    wait_timeout=3600,
+                    on_level=self.orb.level_changed.emit,
+                    on_start=lambda: self.state("Listening"),
+                )
                 if audio is None:
+                    self.state("Idle")
                     continue
-                self.state("Listening")
+                self.state("Thinking")
                 text = voice.transcribe(audio)
                 if not text:
+                    self.state("Idle")
                     continue
                 low = text.lower()
                 wake = any(w in low for w in WAKE)
@@ -104,10 +129,11 @@ class Assistant:
                 self.handle_text(text)
                 self.active_until = time.time() + 8
             except Exception as e:
-                print("[loop]", e); time.sleep(1)
+                print("[loop]", e); self.state("Idle"); time.sleep(1)
 
     def poke(self):
         self.active_until = time.time() + 10
+        self.state("Listening")
 
 
 def main():

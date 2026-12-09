@@ -54,9 +54,11 @@ reply = one short sentence to speak. If the user used Urdu or Roman Urdu, write 
         while (true) {
             http.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
-                if (resp.code == 429 && attempt < 2) { attempt++; Thread.sleep(8000L * attempt); return@use }
+                if ((resp.code == 429 || resp.code == 503) && attempt < 2) { attempt++; Thread.sleep(8000L * attempt); return@use }
                 if (!resp.isSuccessful) throw IllegalStateException("Gemini HTTP ${resp.code}")
-                val txt = JSONObject(raw).getJSONArray("candidates").getJSONObject(0)
+                val cands = JSONObject(raw).optJSONArray("candidates") ?: throw IllegalStateException("Empty Gemini response")
+                if (cands.length() == 0) throw IllegalStateException("Empty Gemini response")
+                val txt = cands.getJSONObject(0)
                     .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
                 val j = JSONObject(txt)
                 return Cmd(j.optString("intent", "chat"), j.optString("target"), j.optString("value"),

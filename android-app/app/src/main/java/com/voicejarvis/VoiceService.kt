@@ -49,14 +49,18 @@ class OrbView(ctx: Context) : View(ctx) {
         paint.alpha = 255
         c.drawCircle(cx, cy, r, paint)
         level *= 0.92f
-        postInvalidateOnAnimation()
+        if (state == "Idle") postInvalidateDelayed(50) else postInvalidateOnAnimation()
     }
 }
 
 class VoiceService : Service() {
     companion object {
         const val ACTION_LISTEN = "com.voicejarvis.LISTEN"
+        const val ACTION_RELOAD = "com.voicejarvis.RELOAD"
+        const val ACTION_STOP = "com.voicejarvis.STOP"
         private const val CHANNEL = "jarvis"
+        @Volatile var isRunning = false
+        @Volatile var syncStatus = "Not started"
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -68,27 +72,53 @@ class VoiceService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         Brain.init(this)
         Brain.onState = { s -> orb?.state = s }
         Brain.listenOnce = { listenOnce() }
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(NotificationChannel(CHANNEL, "Voice Jarvis", NotificationManager.IMPORTANCE_LOW))
+        val openPi = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val pi = PendingIntent.getService(this, 1, Intent(this, VoiceService::class.java).setAction(ACTION_LISTEN),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val n = Notification.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentTitle("Voice Jarvis is ready")
             .setContentText("Tap the orb or the Listen button to talk")
+            .setContentIntent(openPi)
             .addAction(Notification.Action.Builder(Icon.createWithResource(this, android.R.drawable.ic_btn_speak_now), "Listen", pi).build())
             .build()
         if (Build.VERSION.SDK_INT >= 29) startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) else startForeground(1, n)
         addOrb()
-        sync = SyncClient(this, Secure.pairToken(this)) { text -> Thread { Brain.handle(text) }.start() }.also { it.start() }
+        startSync()
+    }
+
+    private fun startSync() {
+        sync?.stop()
+        sync = SyncClient(
+            this,
+            Secure.pairToken(this),
+            Secure.pcHost(this),
+            onStatus = { s -> syncStatus = s },
+            onCommand = { text -> Thread { Brain.handle(text) }.start() },
+        ).also { it.start() }
         Brain.sync = sync
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_LISTEN) listenAndHandle()
+        when (intent?.action) {
+            ACTION_LISTEN -> listenAndHandle()
+            ACTION_RELOAD -> {
+                if (orb == null) addOrb()
+                startSync()
+            }
+            ACTION_STOP -> {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
         return START_STICKY
     }
 
@@ -127,37 +157,50 @@ class VoiceService : Service() {
 
     /** Blocks the calling (background) thread until one utterance is recognised. Returns null on silence/error. */
     private fun listenOnce(): String? {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) return null
         val latch = CountDownLatch(1)
         var result: String? = null
+        var recognizer: SpeechRecognizer? = null
         val lang = Secure.sttLang(this)
         main.post {
-            val sr = SpeechRecognizer.createSpeechRecognizer(this)
-            sr.setRecognitionListener(object : RecognitionListener {
-                override fun onReadyForSpeech(p: Bundle?) {}
-                override fun onBeginningOfSpeech() {}
-                override fun onRmsChanged(rmsdB: Float) { orb?.level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f) }
-                override fun onBufferReceived(b: ByteArray?) {}
-                override fun onEndOfSpeech() {}
-                override fun onError(error: Int) { latch.countDown(); sr.destroy() }
-                override fun onResults(r: Bundle?) {
-                    result = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                    latch.countDown(); sr.destroy()
-                }
-                override fun onPartialResults(p: Bundle?) {}
-                override fun onEvent(t: Int, p: Bundle?) {}
-            })
-            sr.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
-                .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang))
+            try {
+                val sr = SpeechRecognizer.createSpeechRecognizer(this)
+                recognizer = sr
+                sr.setRecognitionListener(object : RecognitionListener {
+                    override fun onReadyForSpeech(p: Bundle?) {}
+                    override fun onBeginningOfSpeech() {}
+                    override fun onRmsChanged(rmsdB: Float) { orb?.level = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f) }
+                    override fun onBufferReceived(b: ByteArray?) {}
+                    override fun onEndOfSpeech() {}
+                    override fun onError(error: Int) { latch.countDown(); sr.destroy() }
+                    override fun onResults(r: Bundle?) {
+                        result = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                        latch.countDown(); sr.destroy()
+                    }
+                    override fun onPartialResults(p: Bundle?) {}
+                    override fun onEvent(t: Int, p: Bundle?) {}
+                })
+                sr.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE, lang)
+                    .putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, lang))
+            } catch (_: Exception) {
+                latch.countDown()
+            }
         }
-        latch.await(20, TimeUnit.SECONDS)
+        val finished = latch.await(20, TimeUnit.SECONDS)
+        if (!finished) {
+            main.post { try { recognizer?.destroy() } catch (_: Exception) {} }
+        }
         return result
     }
 
     override fun onDestroy() {
+        isRunning = false
+        syncStatus = "Stopped"
         sync?.stop()
-        orb?.let { wm?.removeView(it) }
+        Brain.shutdown()
+        orb?.let { try { wm?.removeView(it) } catch (_: Exception) {} }
         super.onDestroy()
     }
 }

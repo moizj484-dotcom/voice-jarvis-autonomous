@@ -1,6 +1,6 @@
 [Setup]
 AppName=Voice Jarvis
-AppVersion=1.0.0
+AppVersion=1.0.1
 AppPublisher=Voice Jarvis
 DefaultDirName={autopf}\VoiceJarvis
 DefaultGroupName=Voice Jarvis

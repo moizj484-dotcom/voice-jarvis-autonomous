@@ -14,8 +14,14 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-/** Discovers the Windows agent via mDNS (NsdManager) and keeps a WebSocket open to it. Both sides can send commands. */
-class SyncClient(private val ctx: Context, private val token: String, private val onCommand: (String) -> Unit) {
+/** Discovers the Windows agent via mDNS (NsdManager) or optional PC IP and keeps a WebSocket open to it. */
+class SyncClient(
+    private val ctx: Context,
+    private val token: String,
+    private val hostOverride: String = "",
+    private val onStatus: (String) -> Unit = {},
+    private val onCommand: (String) -> Unit,
+) {
     private val nsd = ctx.getSystemService(Context.NSD_SERVICE) as NsdManager
     private val http = OkHttpClient.Builder().pingInterval(20, TimeUnit.SECONDS).build()
     private val main = Handler(Looper.getMainLooper())
@@ -23,6 +29,7 @@ class SyncClient(private val ctx: Context, private val token: String, private va
     private var socket: WebSocket? = null
     @Volatile private var connected = false
     @Volatile private var resolving = false
+    @Volatile private var badToken = false
     private var discovering = false
     private var stopped = false
 
@@ -33,7 +40,7 @@ class SyncClient(private val ctx: Context, private val token: String, private va
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {}
         override fun onServiceLost(serviceInfo: NsdServiceInfo) {}
         override fun onServiceFound(info: NsdServiceInfo) {
-            if (connected || resolving) return
+            if (connected || resolving || stopped || badToken) return
             resolving = true
             @Suppress("DEPRECATION")
             nsd.resolveService(info, object : NsdManager.ResolveListener {
@@ -49,26 +56,44 @@ class SyncClient(private val ctx: Context, private val token: String, private va
 
     fun start() {
         stopped = false
+        badToken = false
+        if (token.isBlank()) {
+            onStatus("Not paired (enter 6-char code from PC)")
+            return
+        }
+        val manual = hostOverride.trim()
+        if (manual.isNotBlank()) {
+            onStatus("Connecting to $manual...")
+            connect(manual, 8765)
+            return
+        }
+        onStatus("Searching for PC on Wi-Fi...")
         val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         lock = wm.createMulticastLock("jarvis").apply { setReferenceCounted(false); acquire() }
         beginDiscovery()
     }
 
     private fun beginDiscovery() {
-        if (discovering || stopped) return
+        if (discovering || stopped || badToken) return
         discovering = true
         nsd.discoverServices("_jarvis._tcp.", NsdManager.PROTOCOL_DNS_SD, discovery)
     }
 
     private fun retry() {
         main.postDelayed({
-            if (stopped || connected) return@postDelayed
+            if (stopped || connected || badToken) return@postDelayed
+            val manual = hostOverride.trim()
+            if (manual.isNotBlank()) {
+                connect(manual, 8765)
+                return@postDelayed
+            }
             if (discovering) { try { nsd.stopServiceDiscovery(discovery) } catch (_: Exception) {}; discovering = false }
             beginDiscovery()
         }, 5000)
     }
 
     private fun connect(host: String, port: Int) {
+        if (stopped || badToken) return
         val req = Request.Builder().url("ws://$host:$port").build()
         socket = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -77,12 +102,29 @@ class SyncClient(private val ctx: Context, private val token: String, private va
             override fun onMessage(webSocket: WebSocket, text: String) {
                 val j = JSONObject(text)
                 when (j.optString("type")) {
-                    "ok" -> connected = true
+                    "ok" -> {
+                        connected = true
+                        val name = j.optString("name", host)
+                        onStatus("Connected to $name")
+                    }
+                    "error" -> {
+                        connected = false
+                        if (j.optString("message") == "bad token") {
+                            badToken = true
+                            onStatus("Invalid pairing code")
+                        }
+                    }
                     "command" -> onCommand(j.optString("text"))
                 }
             }
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { connected = false; retry() }
-            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { connected = false; retry() }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                connected = false
+                if (!badToken && !stopped) { onStatus("Disconnected from PC — retrying..."); retry() }
+            }
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                connected = false
+                if (!badToken && !stopped) { onStatus("Waiting for PC on Wi-Fi..."); retry() }
+            }
         })
     }
 
@@ -91,8 +133,11 @@ class SyncClient(private val ctx: Context, private val token: String, private va
 
     fun stop() {
         stopped = true
-        try { nsd.stopServiceDiscovery(discovery) } catch (_: Exception) {}
+        connected = false
+        try { if (discovering) nsd.stopServiceDiscovery(discovery) } catch (_: Exception) {}
+        discovering = false
         socket?.close(1000, null)
-        lock?.release()
+        socket = null
+        try { if (lock?.isHeld == true) lock?.release() } catch (_: Exception) {}
     }
 }

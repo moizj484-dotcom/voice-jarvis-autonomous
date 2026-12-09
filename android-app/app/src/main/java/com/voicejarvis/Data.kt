@@ -42,6 +42,7 @@ object Secure {
 
     fun apiKey(ctx: Context) = get(ctx, "gemini_key")
     fun pairToken(ctx: Context) = get(ctx, "pair_token")
+    fun pcHost(ctx: Context) = get(ctx, "pc_host")
     fun sttLang(ctx: Context) = get(ctx, "stt_lang", "ur-PK")
     fun countryCode(ctx: Context) = get(ctx, "country_code", "92")
     fun autoReadWhatsApp(ctx: Context) = get(ctx, "auto_read", "1") == "1"

@@ -19,6 +19,12 @@ class JarvisAccessibilityService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
+    private fun matchesStrong(n: AccessibilityNodeInfo, labels: Array<out String>): Boolean {
+        val d = n.contentDescription?.toString().orEmpty()
+        val id = n.viewIdResourceName.orEmpty()
+        return labels.any { l -> d.equals(l, true) || id.endsWith(":id/$l", true) || id.endsWith(l, true) }
+    }
+
     private fun matches(n: AccessibilityNodeInfo, labels: Array<out String>): Boolean {
         val t = n.text?.toString().orEmpty()
         val d = n.contentDescription?.toString().orEmpty()
@@ -55,13 +61,18 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     fun clickByText(vararg labels: String, timeoutMs: Long = 4000): Boolean {
-        val n = waitFor(timeoutMs) { matches(it, labels) } ?: return false
+        val n = waitFor(timeoutMs) { matchesStrong(it, labels) || (it.isClickable && matches(it, labels)) }
+            ?: waitFor(500) { matches(it, labels) }
+            ?: return false
         return clickNode(n)
     }
 
     /** Sets the first Switch on screen to the requested state (Wi-Fi / Bluetooth panels). */
     fun setFirstSwitch(on: Boolean): Boolean {
-        val n = waitFor(5000) { it.className?.toString()?.contains("Switch", true) == true || it.isCheckable } ?: return false
+        val n = waitFor(5000) {
+            val cls = it.className?.toString().orEmpty()
+            cls.contains("Switch", true) || cls.contains("CompoundButton", true)
+        } ?: waitFor(1000) { it.isCheckable } ?: return false
         if (n.isChecked == on) return true
         return clickNode(n)
     }

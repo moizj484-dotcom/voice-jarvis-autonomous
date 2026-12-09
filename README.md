@@ -10,11 +10,14 @@ android-app/     Kotlin + Compose companion: accessibility automation, WhatsApp/
 ```
 
 ## For end users
+Download page: https://moizj484-dotcom.github.io/voice-jarvis-autonomous/  
+Latest releases: https://github.com/moizj484-dotcom/voice-jarvis-autonomous/releases/latest
+
 1. Get a free Gemini key: https://aistudio.google.com/apikey
 2. **Windows:** run `VoiceAssistantSetup.exe`, paste the key. First launch downloads the speech model (~500 MB) once. Say "Jarvis, Chrome kholo", or click the orb and speak.
    To build apps by voice you need Node.js 18+ (https://nodejs.org) and a one-time Surge/Vercel login (Settings → "One-click CLI login").
 3. **Android:** install `app-release.apk`, follow the wizard (permissions, Accessibility, Notification access, overlay, and "Allow restricted settings" on Android 13+). Tap the orb to talk.
-4. **Linking phone and PC:** same Wi-Fi/hotspot. Type the 6-character pairing code shown in the Windows Settings into the Android app. Then "phone par Ali ko call karo" on the PC, or "laptop par ..." on the phone, is forwarded over the local WebSocket.
+4. **Linking phone and PC:** same Wi-Fi/hotspot. Type the 6-character pairing code shown in the Windows Settings into the Android app (and optionally the PC's local IP shown in Settings if mDNS auto-discovery is blocked by your router). Then "phone par Ali ko call karo" on the PC, or "laptop par ..." on the phone, is forwarded over the local WebSocket.
 
 ## For developers
 Windows: `cd windows-agent && pip install -r requirements.txt && python main.py`

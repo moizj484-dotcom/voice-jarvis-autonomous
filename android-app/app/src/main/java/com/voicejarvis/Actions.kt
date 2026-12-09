@@ -22,10 +22,13 @@ object Actions {
     fun resolveNumber(ctx: Context, name: String): String? {
         if (Regex("^[+0-9 ()-]{6,}$").matches(name.trim())) return name.filter { it.isDigit() || it == '+' }
         val q = AppDb.get(ctx).dao().alias(name.lowercase())?.value ?: name
-        ctx.contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.NUMBER), "${Phone.DISPLAY_NAME} LIKE ?", arrayOf("%$q%"), null)?.use {
-            if (it.moveToFirst()) return it.getString(0)
+        return try {
+            ctx.contentResolver.query(Phone.CONTENT_URI, arrayOf(Phone.NUMBER), "${Phone.DISPLAY_NAME} LIKE ?", arrayOf("%$q%"), null)?.use {
+                if (it.moveToFirst()) it.getString(0) else null
+            }
+        } catch (_: SecurityException) {
+            null
         }
-        return null
     }
 
     private fun waDigits(ctx: Context, raw: String): String {
@@ -44,10 +47,18 @@ object Actions {
             if (n == null) "Contact ${c.target} not found" else { launch(ctx, Intent(Intent.ACTION_CALL, Uri.parse("tel:$n"))); "Calling ${c.target}" }
         }
         "sms" -> {
-            val n = resolveNumber(ctx, c.target)
-            if (n == null) "Contact ${c.target} not found" else {
-                val sm = ctx.getSystemService(SmsManager::class.java)
-                sm.sendMultipartTextMessage(n, null, sm.divideMessage(c.value), null, null); "Message sent"
+            if (c.value.isBlank()) "No message text provided"
+            else {
+                val n = resolveNumber(ctx, c.target)
+                if (n == null) "Contact ${c.target} not found" else {
+                    try {
+                        val sm = ctx.getSystemService(SmsManager::class.java)
+                        sm.sendMultipartTextMessage(n, null, sm.divideMessage(c.value), null, null)
+                        "Message sent"
+                    } catch (_: SecurityException) {
+                        "SMS permission is required"
+                    }
+                }
             }
         }
         "whatsapp_send" -> whatsappSend(ctx, c.target, c.value)
@@ -71,10 +82,15 @@ object Actions {
         "volume" -> volume(ctx, c.value)
         "alarm" -> {
             val p = c.value.split(":")
-            val i = Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, p[0].trim().toInt())
-                .putExtra(AlarmClock.EXTRA_MINUTES, p.getOrNull(1)?.trim()?.toInt() ?: 0)
-                .putExtra(AlarmClock.EXTRA_MESSAGE, c.target).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
-            launch(ctx, i); "Alarm set for ${c.value}"
+            val hr = p.getOrNull(0)?.trim()?.toIntOrNull()
+            val mn = p.getOrNull(1)?.trim()?.toIntOrNull() ?: 0
+            if (hr == null || hr !in 0..23 || mn !in 0..59) "Invalid alarm time"
+            else {
+                val i = Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, hr)
+                    .putExtra(AlarmClock.EXTRA_MINUTES, mn)
+                    .putExtra(AlarmClock.EXTRA_MESSAGE, c.target).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                launch(ctx, i); "Alarm set for ${c.value}"
+            }
         }
         "set_alias" -> { AppDb.get(ctx).dao().upsertAlias(AliasEntity(c.target.lowercase(), "any", c.value)); "Saved" }
         "forward_to_pc" -> if (Brain.sync?.sendToPc(c.value) == true) "Sent to PC" else "PC is not connected"
@@ -84,7 +100,14 @@ object Actions {
     private fun whatsappSend(ctx: Context, who: String, msg: String): String {
         val n = resolveNumber(ctx, who) ?: return "Contact $who not found"
         val uri = Uri.parse("https://wa.me/${waDigits(ctx, n)}?text=${Uri.encode(msg)}")
-        launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage("com.whatsapp"))
+        val pm = ctx.packageManager
+        val pkg = listOf("com.whatsapp", "com.whatsapp.w4b").firstOrNull { pm.getLaunchIntentForPackage(it) != null }
+            ?: return "WhatsApp is not installed"
+        try {
+            launch(ctx, Intent(Intent.ACTION_VIEW, uri).setPackage(pkg))
+        } catch (_: Exception) {
+            return "Could not open WhatsApp"
+        }
         val a = a11y() ?: return "Opened chat. Enable the accessibility service to send automatically"
         return if (a.clickByText("Send", "بھیجیں", "send", timeoutMs = 8000)) "Message sent to $who" else "Opened chat but could not press send"
     }
@@ -93,7 +116,10 @@ object Actions {
         val q = AppDb.get(ctx).dao().alias(name.lowercase())?.value ?: name
         val pm = ctx.packageManager
         val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        val ri = pm.queryIntentActivities(main, 0).firstOrNull { it.loadLabel(pm).toString().contains(q, true) } ?: return "Could not find $name"
+        val apps = pm.queryIntentActivities(main, 0)
+        val ri = apps.firstOrNull { it.loadLabel(pm).toString().equals(q, true) }
+            ?: apps.firstOrNull { it.loadLabel(pm).toString().contains(q, true) }
+            ?: return "Could not find $name"
         val li = pm.getLaunchIntentForPackage(ri.activityInfo.packageName) ?: return "Could not open $name"
         launch(ctx, li); return "Opened $name"
     }
@@ -129,12 +155,20 @@ object Actions {
 
     private fun volume(ctx: Context, v: String): String {
         val am = ctx.getSystemService(AudioManager::class.java)
-        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
         val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
-        val s = v.trim().lowercase()
+        val s = v.trim().lowercase().replace("%", "").trim()
         if (s == "mute") { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0); return "Muted" }
-        val pct = if (s.startsWith("+") || s.startsWith("-")) (cur * 100 / max) + s.toInt() else s.toInt()
-        am.setStreamVolume(AudioManager.STREAM_MUSIC, (pct.coerceIn(0, 100) * max / 100), 0)
-        return "Volume ${pct.coerceIn(0, 100)} percent"
+        if (s == "unmute") { am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0); return "Unmuted" }
+        val pct = when {
+            s in listOf("up", "increase", "louder") -> (cur * 100 / max) + 10
+            s in listOf("down", "decrease", "quieter") -> (cur * 100 / max) - 10
+            s == "max" || s == "full" -> 100
+            s == "min" -> 0
+            s.startsWith("+") || s.startsWith("-") -> (cur * 100 / max) + (s.toIntOrNull() ?: return "Invalid volume")
+            else -> s.toIntOrNull() ?: return "Invalid volume"
+        }.coerceIn(0, 100)
+        am.setStreamVolume(AudioManager.STREAM_MUSIC, (pct * max / 100), 0)
+        return "Volume $pct percent"
     }
 }

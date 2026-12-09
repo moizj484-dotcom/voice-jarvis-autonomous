@@ -41,7 +41,17 @@ def slugify(s: str) -> str:
 
 
 def run(cmd: str, cwd: Path, timeout=900):
-    p = subprocess.run(cmd, cwd=str(cwd), shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    p = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        shell=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     return p.returncode, (p.stdout or "") + "\n" + (p.stderr or "")
 
 
@@ -155,6 +165,8 @@ def login_helper(provider: str):
 
 
 def build_and_deploy(idea: str, progress, open_url) -> str:
+    if not shutil.which("node") or not shutil.which("npm"):
+        raise RuntimeError("Node.js 18+ is not installed. Please install it from https://nodejs.org")
     progress("Planning the architecture")
     p = plan(idea)
     progress(f"Creating project {p.app_name}")

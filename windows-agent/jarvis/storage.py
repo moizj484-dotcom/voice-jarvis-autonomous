@@ -1,4 +1,5 @@
 """Local-only storage: SQLite + Fernet. The Fernet key lives in Windows Credential Manager."""
+from contextlib import contextmanager
 import os, sqlite3, secrets, time
 from pathlib import Path
 import keyring
@@ -8,6 +9,7 @@ APP = "VoiceJarvis"
 DATA_DIR = Path(os.environ.get("APPDATA", str(Path.home()))) / APP
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 DB_PATH = DATA_DIR / "jarvis.db"
+_DB_READY = False
 
 
 def _fernet() -> Fernet:
@@ -18,12 +20,20 @@ def _fernet() -> Fernet:
     return Fernet(key.encode())
 
 
-def _db() -> sqlite3.Connection:
-    con = sqlite3.connect(DB_PATH)
-    con.execute("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
-    con.execute("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, heard TEXT, intent TEXT, result TEXT)")
-    con.execute("CREATE TABLE IF NOT EXISTS aliases(name TEXT PRIMARY KEY, kind TEXT, value TEXT)")
-    return con
+@contextmanager
+def _db():
+    global _DB_READY
+    con = sqlite3.connect(DB_PATH, timeout=15)
+    try:
+        if not _DB_READY:
+            con.execute("CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+            con.execute("CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, heard TEXT, intent TEXT, result TEXT)")
+            con.execute("CREATE TABLE IF NOT EXISTS aliases(name TEXT PRIMARY KEY, kind TEXT, value TEXT)")
+            _DB_READY = True
+        with con:
+            yield con
+    finally:
+        con.close()
 
 
 def set_setting(k: str, v: str) -> None:

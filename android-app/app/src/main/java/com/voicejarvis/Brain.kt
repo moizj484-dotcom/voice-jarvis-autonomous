@@ -26,6 +26,12 @@ object Brain {
         if (tts == null) tts = TextToSpeech(app) { ttsReady = it == TextToSpeech.SUCCESS }
     }
 
+    fun shutdown() {
+        try { tts?.stop(); tts?.shutdown() } catch (_: Exception) {}
+        tts = null
+        ttsReady = false
+    }
+
     fun isYes(t: String): Boolean {
         val s = t.lowercase()
         return NO.none { s.contains(it) } && YES.any { s.contains(it) }

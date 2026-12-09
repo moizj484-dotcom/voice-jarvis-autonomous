@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react'
-import { API_URL, RELEASES_URL } from './config.js'
+import { API_URL, DIRECT_APK_URL, DIRECT_EXE_URL } from './config.js'
 
 // Fetches the newest GitHub Release and picks the .exe and .apk assets.
-// If the request fails, or an asset is missing, buttons fall back to the /releases/latest page.
+// If the request fails, or an asset is missing, buttons fall back to direct /releases/latest/download URLs.
 export function useLatestRelease() {
   const [state, setState] = useState({
     loading: true,
     version: '',
-    exe: RELEASES_URL,
-    apk: RELEASES_URL,
+    exe: DIRECT_EXE_URL,
+    apk: DIRECT_APK_URL,
     exact: false,
   })
 
@@ -28,8 +28,8 @@ export function useLatestRelease() {
         setState({
           loading: false,
           version: data.tag_name || '',
-          exe: exe ? exe.browser_download_url : RELEASES_URL,
-          apk: apk ? apk.browser_download_url : RELEASES_URL,
+          exe: exe ? exe.browser_download_url : DIRECT_EXE_URL,
+          apk: apk ? apk.browser_download_url : DIRECT_APK_URL,
           exact: Boolean(exe && apk),
         })
       })

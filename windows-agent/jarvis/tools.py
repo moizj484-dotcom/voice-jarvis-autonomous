@@ -52,7 +52,12 @@ def open_app(name: str) -> str:
         os.startfile(str(lnk))
         return f"Opened {name}"
     try:  # App Paths registry / Windows "start" resolution
-        r = subprocess.run(["cmd", "/c", "start", "", target], capture_output=True, timeout=8)
+        r = subprocess.run(
+            ["cmd", "/c", "start", "", target],
+            capture_output=True,
+            timeout=8,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
         if r.returncode == 0:
             return f"Opened {name}"
     except Exception:
@@ -74,28 +79,62 @@ def close_app(name: str) -> str:
     return f"Closed {name}" if killed else f"{name} is not running"
 
 
+def _parse_level(value: str, cur: float) -> int:
+    v = (value or "").strip().lower().replace("%", "").strip()
+    if not v:
+        raise ValueError("empty")
+    if v in ("up", "increase", "louder", "brighter"):
+        return max(0, min(100, int(round(cur + 10))))
+    if v in ("down", "decrease", "quieter", "dimmer"):
+        return max(0, min(100, int(round(cur - 10))))
+    if v in ("max", "full"):
+        return 100
+    if v in ("min", "zero"):
+        return 0
+    delta = int(float(v))
+    target = (cur + delta) if v[0] in "+-" else delta
+    return max(0, min(100, int(round(target))))
+
+
 def set_volume(value: str) -> str:
-    from pycaw.pycaw import AudioUtilities
-    vol = AudioUtilities.GetSpeakers().EndpointVolume
-    v = value.strip().lower()
-    if v in ("mute", "unmute"):
-        vol.SetMute(1 if v == "mute" else 0, None)
-        return v.capitalize() + "d"
-    cur = vol.GetMasterVolumeLevelScalar() * 100
-    target = cur + int(v) if v[0] in "+-" else int(v)
-    target = max(0, min(100, target))
-    vol.SetMasterVolumeLevelScalar(target / 100, None)
-    return f"Volume {int(target)} percent"
+    import comtypes
+    from pycaw.pycaw import AudioUtilities, IAudioEndpointVolume
+
+    comtypes.CoInitialize()
+    try:
+        speakers = AudioUtilities.GetSpeakers()
+        vol = getattr(speakers, "EndpointVolume", None)
+        if vol is None:
+            iface = speakers.Activate(IAudioEndpointVolume._iid_, comtypes.CLSCTX_ALL, None)
+            vol = ctypes.cast(iface, ctypes.POINTER(IAudioEndpointVolume))
+        v = (value or "").strip().lower()
+        if v in ("mute", "unmute"):
+            vol.SetMute(1 if v == "mute" else 0, None)
+            return v.capitalize() + "d"
+        cur = vol.GetMasterVolumeLevelScalar() * 100
+        try:
+            target = _parse_level(v, cur)
+        except Exception:
+            return "Invalid volume value"
+        vol.SetMasterVolumeLevelScalar(target / 100.0, None)
+        return f"Volume {target} percent"
+    finally:
+        comtypes.CoUninitialize()
 
 
 def set_brightness(value: str) -> str:
     import screen_brightness_control as sbc
-    v = value.strip()
-    cur = sbc.get_brightness()[0]
-    target = cur + int(v) if v[0] in "+-" else int(v)
-    target = max(0, min(100, target))
-    sbc.set_brightness(target)
-    return f"Brightness {target} percent"
+
+    try:
+        vals = sbc.get_brightness()
+        cur = vals[0] if isinstance(vals, list) and vals else int(vals)
+        target = _parse_level(value, cur)
+        sbc.set_brightness(target)
+        return f"Brightness {target} percent"
+    except ValueError:
+        return "Invalid brightness value"
+    except Exception:
+        return "Brightness control is not supported on this display"
 
 
 def search_files(query: str, limit=5):
@@ -103,6 +142,8 @@ def search_files(query: str, limit=5):
     hits = []
     roots = [HOME / d for d in ("Desktop", "Documents", "Downloads", "Pictures", "Videos", "Music")]
     for root in roots:
+        if not root.exists():
+            continue
         for dp, dn, fn in os.walk(root):
             dn[:] = [d for d in dn if not d.startswith(".") and d != "node_modules"]
             for f in fn:

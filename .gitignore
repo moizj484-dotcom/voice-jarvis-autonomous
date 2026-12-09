@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# PyInstaller / Inno Setup outputs
+windows-agent/build/
+windows-agent/dist/
+windows-agent/installer_output/
+
+# Node / Vite
+node_modules/
+landing-page/dist/
+windows-agent/starter-template/dist/
+
+# Android / Gradle
+android-app/.gradle/
+android-app/build/
+android-app/app/build/
+android-app/local.properties
+*.apk
+*.aab
+
+# IDEs / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
