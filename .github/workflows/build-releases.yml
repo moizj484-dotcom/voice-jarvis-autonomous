@@ -1,0 +1,47 @@
+name: Build releases
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.11' }
+      - name: Install Inno Setup
+        run: choco install innosetup -y --no-progress
+      - name: Build installer
+        working-directory: windows-agent
+        shell: cmd
+        run: build_installer.bat
+      - uses: actions/upload-artifact@v4
+        with: { name: windows, path: windows-agent/installer_output/VoiceAssistantSetup.exe }
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Build APK
+        working-directory: android-app
+        run: gradle assembleRelease --no-daemon
+      - run: cp android-app/app/build/outputs/apk/release/app-release.apk app-release.apk
+      - uses: actions/upload-artifact@v4
+        with: { name: android, path: app-release.apk }
+  release:
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/VoiceAssistantSetup.exe
+            out/app-release.apk
+          generate_release_notes: true
